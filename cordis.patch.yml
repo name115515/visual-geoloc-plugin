@@ -1,0 +1,30 @@
+# dsh-geoloc bundle layer (self-contained; no repository or machine paths).
+#
+# Install from GitHub repo (supports DSH update checks):
+#   dsh plugin --profile desktop add github:name115515/visual-geoloc-plugin
+#   dsh plugin --profile headless add github:name115515/visual-geoloc-plugin
+#
+# Or install the GitHub Release tarball (no repo clone required):
+#   dsh plugin --profile desktop add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.4.0/dsh-geoloc-0.4.0.tgz
+#   dsh plugin --profile headless add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.4.0/dsh-geoloc-0.4.0.tgz
+#
+# Build and install a local tarball:
+#   npm pack --pack-destination ./dist
+#   dsh plugin --profile desktop add file:<absolute-path>/dist/dsh-geoloc-0.4.0.tgz
+#
+# Or install a local directory from disk:
+#   dsh plugin --profile desktop add file:<path-to>/visual-geoloc-plugin
+#   dsh plugin --profile headless add file:<path-to>/visual-geoloc-plugin
+#
+# Optional overrides in the profile's own `cordis.patch.yml`:
+#   - id: geoloc
+#     config:
+#       pythonPath: ""        # optional validated Python; empty uses the managed venv
+#       locatorRoot: ""       # optional core dir; empty uses embedded ./python
+#       dataDir: ""           # optional data dir (~ and relative paths supported)
+#       defaultUseExif: true
+#       defaultMode: auto
+#       enableL3: true
+- insert:
+    - id: geoloc
+      name: dsh-geoloc

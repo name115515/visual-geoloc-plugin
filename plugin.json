@@ -1,0 +1,14 @@
+{
+  "name": "geoloc-tool",
+  "displayName": "Visual GeoLoc Tool",
+  "version": "0.4.0",
+  "description": "Standalone visual geo-localization plugin (L0 EXIF GPS check -> L1 calibrated GeoCLIP -> L1.5 RapidOCR -> L2 VLM/local geocoding -> L3 Esri satellite verification) with bundled Python core and auto-bootstrapping venv.",
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/name115515/visual-geoloc-plugin",
+  "repository": "https://github.com/name115515/visual-geoloc-plugin",
+  "suggestedPrompts": [
+    "Check runtime status and locate this photo using EXIF first, then visual evidence and satellite verification",
+    "Run a blind (ignore EXIF) geo-localization check on a photo and verify top candidates on satellite imagery",
+    "Compare OCR text clues and Esri World Imagery overhead views for candidate coordinates"
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "name": "dsh-geoloc",
+  "version": "0.4.0",
+  "description": "Self-contained visual geo-localization plugin for DeepSeek Harness: 8 native tools backed by an embedded Python MCP core and managed Python environment.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/name115515/visual-geoloc-plugin.git"
+  },
+  "homepage": "https://github.com/name115515/visual-geoloc-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/name115515/visual-geoloc-plugin/issues"
+  },
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "python",
+    "!python/**/__pycache__",
+    "!python/**/*.pyc",
+    "!python/**/*.pyo",
+    "test",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "geolocation",
+    "visual-geolocalization",
+    "geoclip"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": "^0.3.0-rc.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.1",
+    "@deepseek-ai/dsh-tools": ">=0.1.0-rc.6",
+    "@deepseek-ai/dsh-system-prompt": ">=0.1.0-rc.6",
+    "@deepseek-ai/schemastery": ">=3.18.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-system-prompt": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node test/runtime.test.mjs && node test/smoke.mjs",
+    "pack:check": "npm pack --dry-run"
+  }
+}

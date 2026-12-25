@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "visual-geoloc-tool"
+version = "0.4.0"
+description = "Standalone visual geo-localization plugin core, CLI, MCP server, and local Web map workbench (L0 EXIF -> L1 calibrated GeoCLIP -> L1.5 OCR -> L2 VLM/local -> L3 satellite verification). Benchmark scripts live in visual-geoloc-bench."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "Pillow>=10.0",
+    "numpy>=1.23,<3",
+    "requests>=2.28",
+]
+
+[project.urls]
+Homepage = "https://github.com/name115515/visual-geoloc-plugin"
+Repository = "https://github.com/name115515/visual-geoloc-plugin"
+Issues = "https://github.com/name115515/visual-geoloc-plugin/issues"
+
+[project.optional-dependencies]
+local = [
+    "torch>=2.0,<3",
+    "torchvision>=0.15,<1",
+    "geoclip==1.3.0",
+    "transformers==4.57.1",
+    "huggingface-hub>=0.34.0,<1.0",
+    "rapidocr-onnxruntime>=1.4",
+    "pandas>=1.5,<4",
+    "matplotlib>=3.7",
+]
+web = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "python-multipart>=0.0.9",
+]
+dev = [
+    "httpx>=0.27",
+]
+all = [
+    "visual-geoloc-tool[local,web]",
+]
+
+[project.scripts]
+geoloc = "geoloc_tool.cli:main"
+geoloc-mcp = "geoloc_tool.mcp_server:main"
+geoloc-web = "geoloc_tool.web_app:main"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["geoloc_tool*"]
+
+[tool.setuptools.package-data]
+geoloc_tool = ["static/*.html"]

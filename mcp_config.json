@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "geoloc": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/launcher.mjs",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "timeoutSeconds": 240
+    }
+  }
+}

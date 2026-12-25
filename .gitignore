@@ -1,0 +1,13 @@
+.venv/
+.hf_cache/
+.torch_cache/
+__pycache__/
+*.py[cod]
+.env
+node_modules/
+dist/
+build/
+*.egg-info/
+*.tgz
+test/tmp/
+results/
