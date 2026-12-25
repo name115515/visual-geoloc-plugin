@@ -3,7 +3,7 @@ name: visual-geoloc
 description: Locate photos reliably using the standalone geoloc MCP tools (L0 EXIF check -> L1 calibrated GeoCLIP + optional PLONK-YFCC consensus -> L1.5 RapidOCR -> L2 geocoding/VLM reasoning -> L3 Esri satellite/streetview verification + on-demand forensic crop-zoom). Use when the user asks where a photo was taken, wants to inspect EXIF GPS, verify candidate coordinates on satellite imagery, zoom in on distant signs, check runtime capabilities, or run blind visual geo-localization tests.
 ---
 
-# Visual Geo-localization Workflow (v0.5.0)
+# Visual Geo-localization Workflow (v0.5.1)
 
 Follow the evidence-driven 4-stage funnel calibrated on `visual-geoloc-bench` V2 (`n = 120`):
 

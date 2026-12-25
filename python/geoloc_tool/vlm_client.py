@@ -76,6 +76,40 @@ def _parse_json_object(text: str) -> dict:
         return json.loads(m.group(0))
 
 
+def _discover_harness_proxy() -> dict[str, str] | None:
+    """读取 DSH 插件发布的本地 Harness VLM 代理（供独立 Web/CLI 复用）。
+
+    DSH 插件在未配置外部 VLM_* 时，会把 loopback 代理写入
+    GEOLOC_DATA_DIR/harness-vlm.json。这里先做 /health 校验，避免使用
+    已退出 DSH 进程留下的失效端点。环境变量仍然优先。
+    """
+    data_dir = os.environ.get("GEOLOC_DATA_DIR", "").strip()
+    if not data_dir:
+        return None
+    discovery = Path(data_dir) / "harness-vlm.json"
+    try:
+        info = json.loads(discovery.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    base_url = str(info.get("baseUrl") or "").strip().rstrip("/")
+    token = str(info.get("token") or "").strip()
+    model = str(info.get("model") or "").strip()
+    if not (base_url and token and model):
+        return None
+    health_url = (base_url[:-3] if base_url.endswith("/v1") else base_url) + "/health"
+    try:
+        response = requests.get(
+            health_url,
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=1.0,
+        )
+        if response.status_code != 200 or not response.json().get("ok"):
+            return None
+    except (requests.RequestException, ValueError):
+        return None
+    return {"api_key": token, "base_url": base_url, "model": model}
+
+
 class VLMClient:
     """OpenAI 兼容多模态推理客户端（支持 L2 单轮推理与 L3 参考图核验）。"""
 
@@ -86,14 +120,21 @@ class VLMClient:
         model: str | None = None,
         timeout: int = 90,
     ):
+        explicit = api_key is not None or base_url is not None or model is not None
         self.api_key = (api_key if api_key is not None else os.environ.get("VLM_API_KEY", "")).strip()
         raw_base = (
             base_url if base_url is not None else os.environ.get("VLM_BASE_URL", "https://api.openai.com/v1")
         ).strip()
+        self.model = (model if model is not None else os.environ.get("VLM_MODEL", "")).strip()
+        if not explicit and not (self.api_key and self.model):
+            discovered = _discover_harness_proxy()
+            if discovered:
+                self.api_key = discovered["api_key"]
+                raw_base = discovered["base_url"]
+                self.model = discovered["model"]
         if raw_base and not raw_base.rstrip("/").endswith("/v1"):
             raw_base = raw_base.rstrip("/") + "/v1"
         self.base_url = raw_base.rstrip("/")
-        self.model = (model if model is not None else os.environ.get("VLM_MODEL", "")).strip()
         self.timeout = timeout
 
     @property

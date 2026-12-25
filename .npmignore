@@ -5,3 +5,5 @@ __pycache__/
 test/tmp/
 python/results/
 *.tgz
+harness-vlm.json
+harness-vlm.json.*.tmp

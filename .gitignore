@@ -11,3 +11,5 @@ build/
 *.tgz
 test/tmp/
 results/
+harness-vlm.json
+harness-vlm.json.*.tmp

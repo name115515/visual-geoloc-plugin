@@ -21,19 +21,26 @@ Input Image
   │       (>=0.80 fastpath)                       │
   ├─ L1.5 Local RapidOCR (no length truncation)   │
   ├─ L2 Multimodal reasoning (VLM or local) ◄─────┘
-  │    ├─ With VLM_API_KEY: Top-3 hypotheses
+  │    ├─ DSH default: configured Harness model (or external VLM_API_KEY)
   │    └─ Local fallback: OCR cleanup + geocoding + POI filtering + 15 km spatial consensus
   └─ L3 Low-confidence (<0.65) satellite / street-view verification (keyless Esri + optional Mapillary)
 ```
 
-| Mode | Path Behavior | Loads Local GeoCLIP / RapidOCR? | Without `VLM_API_KEY` |
+| Mode | Path Behavior | Loads Local GeoCLIP / RapidOCR? | Without external VLM env |
 | --- | --- | --- | --- |
-| `auto` (default) | L0 → L1 fastpath → L1.5 OCR → L2 VLM or local → L3 | As needed | Falls back to local OCR + geocoding |
+| `auto` (default) | L0 → L1 fastpath → L1.5 OCR → L2 VLM or local → L3 | As needed | Uses Harness VLM when available, otherwise local OCR + geocoding |
 | `local` | L0 → L1 fastpath → L1.5 OCR → L2 local OCR + geocoding | Yes | Works offline (never calls VLM) |
-| `vlm` | L0 → **Pure-image L2 VLM** → low-conf L3 | **No (0 calls)** | Raises error explicitly |
+| `vlm` | L0 → **Pure-image L2 VLM** → low-conf L3 | **No (0 calls)** | Uses the Harness model by default; raises an explicit error if neither Harness nor external VLM is available |
 | `hybrid` | L0 → L1 (**no fastpath**) → L1.5 OCR → L2 fused VLM → L3 | Yes | Falls back to local with note |
 
 All plugin hosts expose the same **10 tools**: `geoloc_runtime_status`, `geoloc_exif_inspect`, `geoloc_geoclip_locate`, `geoloc_plonk_locate` (optional PLONK-YFCC spherical flow matching), `geoloc_crop_zoom` (on-demand forensic zoom for VLM/human inspection), `geoloc_ocr_extract`, `geoloc_geocode_place`, `geoloc_fetch_satellite`, `geoloc_fetch_streetview`, and `geoloc_locate_image`.
+
+### What's New in v0.5.1
+
+- **Harness model as default VLM backend (DSH plugin)**: When `VLM_API_KEY` and `VLM_MODEL` are not both set, the plugin starts a loopback-only OpenAI-compatible adapter and routes L2/L3 VLM calls through `ctx.llm` using the configured Harness model. No second API key is needed. `VLM_API_KEY` + `VLM_MODEL` still take precedence when explicitly set; `vlmProvider` / `vlmModel` can override the Harness route.
+- **Web workbench shares the Harness VLM route**: while the DSH plugin is active, it publishes a token-protected loopback endpoint in `${dataDir}/harness-vlm.json`; `geoloc-web` and CLI processes using the same `GEOLOC_DATA_DIR` verify it via `/health` and can use the Harness model without extra VLM configuration. The discovery file is removed on plugin unload; when DSH is not running, standalone Web/CLI still need external `VLM_*` variables.
+- **Web workbench overlap fix**: evidence sections no longer shrink into each other when candidates and logs are long; the page now stacks cleanly on narrow screens (≤980 px) and mobile.
+- **UI updates for the configured local environment**: `/api/health` now reports version v0.5.1 and the same live runtime state.
 
 ### What's New in v0.5.0 (Backed by `visual-geoloc-bench` V2, `n = 120`)
 
@@ -66,18 +73,18 @@ dsh plugin --profile desktop add github:name115515/visual-geoloc-plugin
 dsh plugin --profile headless add github:name115515/visual-geoloc-plugin
 ```
 
-**Install from GitHub Release tarball (v0.4.0):**
+**Install from GitHub Release tarball (v0.5.1):**
 
 ```powershell
-dsh plugin --profile desktop add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.4.0/dsh-geoloc-0.4.0.tgz
-dsh plugin --profile headless add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.4.0/dsh-geoloc-0.4.0.tgz
+dsh plugin --profile desktop add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.5.1/dsh-geoloc-0.5.1.tgz
+dsh plugin --profile headless add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.5.1/dsh-geoloc-0.5.1.tgz
 ```
 
 **Install from a local tarball or checkout:**
 
 ```powershell
 npm pack --pack-destination ./dist
-dsh plugin --profile desktop add file:<absolute-path>/dist/dsh-geoloc-0.4.0.tgz
+dsh plugin --profile desktop add file:<absolute-path>/dist/dsh-geoloc-0.5.1.tgz
 # or
 dsh plugin --profile desktop add file:<absolute-path>/visual-geoloc-plugin
 ```
@@ -96,6 +103,10 @@ dsh plugin --profile desktop add file:<absolute-path>/visual-geoloc-plugin
     promptGuidance: true
     promptOrder: 155
     toolTimeoutMs: 180000
+    useHarnessVlm: true       # default: use the configured Harness model when external VLM env is absent
+    vlmProvider: ""           # optional Harness provider override; set with vlmModel
+    vlmModel: ""              # optional Harness model override (must accept image input)
+    vlmReasoningEffort: ""    # optional effort override; empty inherits the default model selection
 ```
 
 ---
@@ -143,7 +154,7 @@ geoloc-web    # opens http://127.0.0.1:8765 (loopback only)
 
 | Variable | Purpose | Notes |
 | --- | --- | --- |
-| `VLM_API_KEY` / `VLM_BASE_URL` / `VLM_MODEL` | OpenAI-compatible VLM for L2/L3 | Never hardcode secrets |
+| `VLM_API_KEY` / `VLM_BASE_URL` / `VLM_MODEL` | External OpenAI-compatible VLM; DSH plugin uses the Harness model by default and treats a complete external trio as an explicit override | Never hardcode secrets. Standalone CLI/Web still use these variables directly. |
 | `AMAP_API_KEY` | Amap geocoding for Chinese queries (`GCJ-02 → WGS-84`) | Free OSM Photon is used if unset |
 | `MAPILLARY_ACCESS_TOKEN` | Street-view photo lookup via Mapillary | Gracefully returns `available=false` if unset |
 | `GEOLOC_PYTHON` | Override managed Python interpreter | Validated for Python `>=3.10` and core deps |
@@ -158,8 +169,10 @@ geoloc-web    # opens http://127.0.0.1:8765 (loopback only)
 node --check lib/runtime.js
 node --check lib/bridge.js
 node --check lib/index.js
+node --check lib/harness-vlm.js
 node --check scripts/launcher.mjs
 node test/runtime.test.mjs
+node test/harness-vlm.test.mjs
 node test/smoke.mjs
 npm pack --dry-run
 

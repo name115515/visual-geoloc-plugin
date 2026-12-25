@@ -1,7 +1,7 @@
 {
   "name": "geoloc-tool",
   "displayName": "Visual GeoLoc Tool",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Standalone visual geo-localization plugin (L0 EXIF -> L1 calibrated GeoCLIP + optional PLONK-YFCC consensus & antipodal guard -> L1.5 RapidOCR -> L2 VLM/local -> L3 Esri satellite verification + on-demand crop-zoom) with bundled Python core and auto-bootstrapping venv.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/name115515/visual-geoloc-plugin",

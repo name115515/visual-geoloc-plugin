@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "visual-geoloc-tool"
-version = "0.5.0"
+version = "0.5.1"
 description = "Standalone visual geo-localization plugin core, CLI, MCP server, and local Web map workbench (L0 EXIF -> L1 calibrated GeoCLIP + optional PLONK-YFCC consensus -> L1.5 OCR -> L2 VLM/local -> L3 satellite verification + on-demand crop-zoom). Benchmark scripts live in visual-geoloc-bench."
 readme = "README.md"
 requires-python = ">=3.10,<3.13"

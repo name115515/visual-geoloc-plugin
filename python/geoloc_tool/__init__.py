@@ -17,6 +17,6 @@ from .pipeline import GeoLocatorPipeline
 from .plonk_engine import PlonkEngine
 from .schemas import Candidate, LocateResult, OCRItem
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 __all__ = ["__version__", "Candidate", "GeoLocatorPipeline", "LocateResult", "OCRItem", "PlonkEngine"]

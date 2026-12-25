@@ -5,12 +5,12 @@
 #   dsh plugin --profile headless add github:name115515/visual-geoloc-plugin
 #
 # Or install the GitHub Release tarball (no repo clone required):
-#   dsh plugin --profile desktop add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.5.0/dsh-geoloc-0.5.0.tgz
-#   dsh plugin --profile headless add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.5.0/dsh-geoloc-0.5.0.tgz
+#   dsh plugin --profile desktop add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.5.1/dsh-geoloc-0.5.1.tgz
+#   dsh plugin --profile headless add https://github.com/name115515/visual-geoloc-plugin/releases/download/v0.5.1/dsh-geoloc-0.5.1.tgz
 #
 # Build and install a local tarball:
 #   npm pack --pack-destination ./dist
-#   dsh plugin --profile desktop add file:<absolute-path>/dist/dsh-geoloc-0.5.0.tgz
+#   dsh plugin --profile desktop add file:<absolute-path>/dist/dsh-geoloc-0.5.1.tgz
 #
 # Or install a local directory from disk:
 #   dsh plugin --profile desktop add file:<path-to>/visual-geoloc-plugin
@@ -25,6 +25,10 @@
 #       defaultUseExif: true
 #       defaultMode: auto
 #       enableL3: true
+#       useHarnessVlm: true   # use configured Harness model when VLM_* env is absent
+#       vlmProvider: ""       # optional Harness provider override
+#       vlmModel: ""          # optional Harness model override (vision-capable)
+#       vlmReasoningEffort: ""# optional effort override; empty inherits selection
 - insert:
     - id: geoloc
       name: dsh-geoloc
