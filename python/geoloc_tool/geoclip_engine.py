@@ -12,7 +12,7 @@ def _default_hf_home() -> Path:
     data_dir = os.environ.get("GEOLOC_DATA_DIR", "").strip()
     if data_dir:
         return Path(data_dir) / "hf_cache"
-    return Path(__file__).resolve().parent.parent / ".hf_cache"
+    return Path.home() / ".cache" / "geoloc" / "hf_cache"
 
 
 os.environ.setdefault("HF_HOME", str(_default_hf_home()))
@@ -26,22 +26,21 @@ from .schemas import Candidate, LocateResult
 # 来自 run_calibration_study.py 5 折分层交叉验证的最优温度均值
 DEFAULT_TEMPERATURE = 1.4293
 DEFAULT_FASTPATH_THRESHOLD = 0.80
+MAX_IMAGE_PIXELS = 40_000_000
 
 
 def load_clean_rgb(image_path: str | Path) -> Image.Image:
-    """读取图片并剥离全部 EXIF / GPS 元数据，返回纯 RGB 像素 Image 对象。"""
+    """读取图片并剥离全部 EXIF / GPS 元数据，返回纯 RGB 像素 Image 对象（防解压炸弹）。"""
     path = Path(image_path)
     with Image.open(path) as raw:
+        w, h = raw.size
+        if w <= 0 or h <= 0 or (w * h) > MAX_IMAGE_PIXELS:
+            raise ValueError(f"图片分辨率过大 ({w}x{h})，超过安全上限 {MAX_IMAGE_PIXELS:,} 像素")
         # 先依据 EXIF Orientation 把竖拍图摆正，再彻底丢弃全部元数据
         oriented = ImageOps.exif_transpose(raw).convert("RGB")
-        # 兼容 Pillow 13/14：优先用 get_flattened_data()，避免 DeprecationWarning
-        if hasattr(oriented, "get_flattened_data"):
-            pixels = list(oriented.get_flattened_data())
-        else:
-            pixels = list(oriented.getdata())
-        clean = Image.new("RGB", oriented.size)
-        clean.putdata(pixels)
-        assert len(clean.getexif()) == 0, f"EXIF 未完全剥离: {path}"
+        clean = Image.frombytes("RGB", oriented.size, oriented.tobytes())
+        if len(clean.getexif()) != 0:
+            raise RuntimeError(f"EXIF 未完全剥离: {path}")
         return clean
 
 
@@ -113,10 +112,9 @@ class GeoCLIPEngine:
         fastpath_threshold: float = DEFAULT_FASTPATH_THRESHOLD,
     ) -> LocateResult:
         """对单张图片执行零 EXIF 盲测推理，返回带空间去重候选的 LocateResult。"""
+        self._ensure_loaded()
         import torch
         import torch.nn.functional as F
-
-        self._ensure_loaded()
         img_path = Path(image_path)
         clean_img = load_clean_rgb(img_path)
 

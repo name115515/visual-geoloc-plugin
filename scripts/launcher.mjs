@@ -82,7 +82,7 @@ function probeSystemPython() {
             if (!verStr || !exePath) continue;
             if (process.platform === 'win32' && exePath.toLowerCase().includes('windowsapps')) continue;
             const [major, minor] = verStr.split('.').map(Number);
-            if (major > 3 || (major === 3 && minor >= 10)) {
+            if (major === 3 && minor >= 10 && minor <= 12) {
                 return { cmd, prefix, exePath, version: verStr };
             }
         } catch {
@@ -90,6 +90,37 @@ function probeSystemPython() {
         }
     }
     return null;
+}
+
+function sleepSync(ms) {
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(signal, 0, 0, ms);
+}
+
+function acquireBootstrapLock(lockDir) {
+    const startedAt = Date.now();
+    for (;;) {
+        try {
+            fs.mkdirSync(lockDir);
+            return () => {
+                try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch { /* ignore */ }
+            };
+        } catch (err) {
+            if (err?.code !== 'EEXIST') throw err;
+        }
+        try {
+            if (Date.now() - fs.statSync(lockDir).mtimeMs > 10 * 60_000) {
+                fs.rmSync(lockDir, { recursive: true, force: true });
+                continue;
+            }
+        } catch {
+            continue;
+        }
+        if (Date.now() - startedAt > 360_000) {
+            throw new Error(`Timed out waiting for bootstrap lock (${lockDir}).`);
+        }
+        sleepSync(250);
+    }
 }
 
 function bootstrapManagedVenv(dataDir) {
@@ -101,47 +132,78 @@ function bootstrapManagedVenv(dataDir) {
         return vpy;
     }
 
-    const sysPy = probeSystemPython();
-    if (!sysPy) {
-        throw new Error(
-            'Could not find Python >= 3.10 on this machine. Install Python 3.11 (or set GEOLOC_PYTHON) and retry.',
-        );
-    }
-
     fs.mkdirSync(dataDir, { recursive: true });
-    if (!fs.existsSync(vpy)) {
-        log(`bootstrapping managed venv using Python ${sysPy.version} (${sysPy.exePath}) -> ${venvDir}`);
-        const mk = spawnSync(
-            sysPy.cmd,
-            [...sysPy.prefix, '-m', 'venv', venvDir],
-            { stdio: ['ignore', 2, 2], windowsHide: true, timeout: 120_000 },
-        );
-        if (mk.status !== 0 || !fs.existsSync(vpy)) {
-            throw new Error(`Failed to create venv at ${venvDir} (exit=${mk.status})`);
+    const release = acquireBootstrapLock(path.join(dataDir, '.bootstrap.lock'));
+    try {
+        if (fs.existsSync(vpy) && canImportCore(vpy)) {
+            return vpy;
         }
-    }
 
-    if (!canImportCore(vpy)) {
-        log(`installing lightweight core dependencies (${CORE_DEPS.join(', ')})...`);
-        const pip = spawnSync(
-            vpy,
-            ['-m', 'pip', 'install', '--no-cache-dir', '--disable-pip-version-check', ...CORE_DEPS],
-            { stdio: ['ignore', 2, 2], windowsHide: true, timeout: 300_000 },
-        );
-        if (pip.status !== 0) {
-            throw new Error(`pip install failed (exit=${pip.status})`);
+        const sysPy = probeSystemPython();
+        if (!sysPy) {
+            throw new Error(
+                'Could not find Python 3.10-3.12 on this machine. Install Python 3.11 (or set GEOLOC_PYTHON) and retry.',
+            );
         }
-    }
 
-    fs.writeFileSync(marker, `${new Date().toISOString()}\n`, 'utf8');
-    return vpy;
+        if (!fs.existsSync(vpy)) {
+            log(`bootstrapping managed venv using Python ${sysPy.version} (${sysPy.exePath}) -> ${venvDir}`);
+            const mk = spawnSync(
+                sysPy.cmd,
+                [...sysPy.prefix, '-m', 'venv', venvDir],
+                { stdio: ['ignore', 2, 2], windowsHide: true, timeout: 120_000 },
+            );
+            if (mk.status !== 0 || !fs.existsSync(vpy)) {
+                throw new Error(`Failed to create venv at ${venvDir} (exit=${mk.status})`);
+            }
+        }
+
+        if (!canImportCore(vpy)) {
+            log(`installing lightweight core dependencies (${CORE_DEPS.join(', ')})...`);
+            const pip = spawnSync(
+                vpy,
+                ['-m', 'pip', 'install', '--no-cache-dir', '--disable-pip-version-check', ...CORE_DEPS],
+                { stdio: ['ignore', 2, 2], windowsHide: true, timeout: 300_000 },
+            );
+            if (pip.status !== 0) {
+                throw new Error(`pip install failed (exit=${pip.status})`);
+            }
+        }
+
+        fs.writeFileSync(marker, `${new Date().toISOString()}\n`, 'utf8');
+        return vpy;
+    } finally {
+        release();
+    }
+}
+
+function validateExplicitPython(envPy) {
+    if (!fs.existsSync(envPy)) {
+        throw new Error(`GEOLOC_PYTHON does not exist: ${envPy}`);
+    }
+    const res = spawnSync(
+        envPy,
+        ['-c', 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")'],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 10_000 },
+    );
+    if (res.status !== 0 || !res.stdout) {
+        throw new Error(`GEOLOC_PYTHON is not runnable: ${envPy}`);
+    }
+    const [major, minor] = res.stdout.trim().split('.').map(Number);
+    if (major !== 3 || !Number.isFinite(minor) || minor < 10 || minor > 12) {
+        throw new Error(`GEOLOC_PYTHON must be Python 3.10-3.12 (got ${res.stdout.trim()}): ${envPy}`);
+    }
+    if (!canImportCore(envPy)) {
+        throw new Error(`GEOLOC_PYTHON is missing required packages (Pillow, numpy, requests): ${envPy}`);
+    }
+    return envPy;
 }
 
 function resolvePython(dataDir) {
-    // 1. Explicit env override
+    // 1. Explicit env override (validated)
     const envPy = (process.env.GEOLOC_PYTHON || '').trim();
-    if (envPy && fs.existsSync(envPy)) {
-        return envPy;
+    if (envPy) {
+        return validateExplicitPython(envPy);
     }
 
     // 2. Managed standalone venv already bootstrapped
@@ -177,6 +239,7 @@ function main() {
         GEOLOC_DATA_DIR: dataDir,
         GEOLOC_CACHE_DIR: process.env.GEOLOC_CACHE_DIR || path.join(dataDir, 'cache'),
         HF_HOME: process.env.HF_HOME || path.join(dataDir, 'hf_cache'),
+        TORCH_HOME: process.env.TORCH_HOME || path.join(dataDir, 'torch_cache'),
         PYTHONUTF8: '1',
     };
 

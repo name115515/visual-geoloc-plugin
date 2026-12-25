@@ -421,8 +421,8 @@
       if (mode === 'vlm' && !healthInfo.vlm_configured) {
         msgs.push('当前未检测到 VLM_API_KEY / VLM_MODEL，直接运行 mode=vlm 会提示错误；可先改用 local / auto。');
       }
-      if ((mode === 'local' || mode === 'auto' || mode === 'hybrid') && healthInfo.geoclip_available === false) {
-        msgs.push('当前环境未安装本地 GeoCLIP，推荐配置 VLM_API_KEY 后使用 vlm / auto 模式。');
+      if ((mode === 'local' || mode === 'auto' || mode === 'hybrid') && healthInfo.geoclip_available === false && healthInfo.plonk_available === false) {
+        msgs.push('当前环境未安装本地 GeoCLIP / PLONK-YFCC，推荐配置 VLM_API_KEY 后使用 vlm / auto 模式。');
       }
       if (msgs.length) {
         warn.textContent = msgs.join(' ');
@@ -461,6 +461,7 @@
         const items = [
           `<span class="badge info">v${esc(d.version)}</span>`,
           `<span class="badge ${d.geoclip_available ? 'ok' : 'warn'}">GeoCLIP: ${d.geoclip_available ? '就绪' : '轻量未装'}</span>`,
+          `<span class="badge ${d.plonk_available ? 'ok' : ''}">PLONK-YFCC: ${d.plonk_available ? '就绪' : '未装'}</span>`,
           `<span class="badge ${d.ocr_available ? 'ok' : ''}">OCR: ${d.ocr_available ? '就绪' : '未装'}</span>`,
           `<span class="badge ${d.vlm_configured ? 'ok' : 'warn'}">VLM: ${d.vlm_configured ? esc(d.vlm_model || '已配置') : '未配置'}</span>`,
           `<span class="badge ${d.amap_configured ? 'ok' : ''}">高德: ${d.amap_configured ? '已启用' : 'Photon'}</span>`,
@@ -482,7 +483,7 @@
         if (!list.length) return;
         const box = document.getElementById('sampleBox');
         box.innerHTML = list.map((s) =>
-          `<button class="sample-btn" title="${esc(s.region)} ${esc(s.tier)}" onclick="runSample('${esc(s.id)}', '${esc(s.label)}')">${esc(s.id)} · ${esc(s.tier)}</button>`
+          `<button class="sample-btn" title="${esc(s.region)} ${esc(s.tier)}" data-id="${esc(s.id)}" data-label="${esc(s.label)}" onclick="runSample(this.dataset.id, this.dataset.label)">${esc(s.id)} · ${esc(s.tier)}</button>`
         ).join('');
         document.getElementById('sampleSection').hidden = false;
       } catch (_) {}
@@ -634,15 +635,16 @@
       if (!box) return;
       const cards = [];
       if (result.query_image_url) {
-        cards.push(`<div class="img-card"><img src="${esc(result.query_image_url)}" alt="原图" onclick="openLightbox('${esc(result.query_image_url)}', '查询原图')" /><div>查询原图（点击放大）</div></div>`);
+        cards.push(`<div class="img-card"><img src="${esc(result.query_image_url)}" alt="原图" data-url="${esc(result.query_image_url)}" data-caption="查询原图" onclick="openLightbox(this.dataset.url, this.dataset.caption)" /><div>查询原图（点击放大）</div></div>`);
       }
       if (cand.satellite_url) {
-        cards.push(`<div class="img-card"><img src="${esc(cand.satellite_url)}" alt="卫星俯视图" onclick="openLightbox('${esc(cand.satellite_url)}', 'Esri 卫星俯视图 (${cand.lat.toFixed(5)}, ${cand.lon.toFixed(5)})')" /><div>Esri 卫星图（红十字=目标）</div></div>`);
+        const satCap = `Esri 卫星俯视图 (${cand.lat.toFixed(5)}, ${cand.lon.toFixed(5)})`;
+        cards.push(`<div class="img-card"><img src="${esc(cand.satellite_url)}" alt="卫星俯视图" data-url="${esc(cand.satellite_url)}" data-caption="${esc(satCap)}" onclick="openLightbox(this.dataset.url, this.dataset.caption)" /><div>Esri 卫星图（红十字=目标）</div></div>`);
       } else {
         cards.push(`<div class="img-card" style="display:flex;flex-direction:column;justify-content:center;gap:8px;min-height:185px;"><div>该候选尚未拉取卫星图</div><button class="ghost" onclick="fetchSatForCandidate(${activeIndex})">拉取 Esri 卫星图</button></div>`);
       }
       if (cand.streetview_url) {
-        cards.push(`<div class="img-card"><img src="${esc(cand.streetview_url)}" alt="街景参考图" onclick="openLightbox('${esc(cand.streetview_url)}', 'Mapillary 街景参考图')" /><div>Mapillary 街景</div></div>`);
+        cards.push(`<div class="img-card"><img src="${esc(cand.streetview_url)}" alt="街景参考图" data-url="${esc(cand.streetview_url)}" data-caption="Mapillary 街景参考图" onclick="openLightbox(this.dataset.url, this.dataset.caption)" /><div>Mapillary 街景</div></div>`);
       }
       box.innerHTML = cards.join('');
     }
@@ -680,10 +682,14 @@
 
       const ex = res.exif_info || {};
       const showGeoBar = res.route_stage !== 'L0_exif_gps' && res.mode !== 'vlm_only';
+      const plonkBadge = (res.plonk_prob_25km > 0 || res.plonk_spread_km != null)
+        ? `<span class="badge info">PLONK 25km: ${(Number(res.plonk_prob_25km || 0) * 100).toFixed(1)}%${res.plonk_spread_km != null ? ` (离散 ${Number(res.plonk_spread_km).toFixed(0)} km)` : ''}</span>`
+        : '';
       const geoBar = showGeoBar
         ? `<span class="badge">单点 raw: ${(res.top1_prob_raw * 100).toFixed(2)}%</span>
            <span class="badge info">25km 校准(T=${res.temperature}): ${(res.calibrated_prob_25km * 100).toFixed(1)}%</span>
-           <span class="badge">密度 1km/25km: ${res.pred_density_1km}/${res.pred_density_25km}</span>`
+           <span class="badge">密度 1km/25km: ${res.pred_density_1km}/${res.pred_density_25km}</span>
+           ${plonkBadge}`
         : '';
 
       const candHtml = (res.candidates || []).map((c, idx) => `

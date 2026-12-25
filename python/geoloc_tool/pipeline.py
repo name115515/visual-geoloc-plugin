@@ -10,17 +10,20 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from .coords import estimate_uncertainty_radius_km, haversine_km
+from .coords import estimate_uncertainty_radius_km, haversine_km, spherical_weighted_centroid
 from .exif_tools import extract_exif_info
 from .geoclip_engine import DEFAULT_FASTPATH_THRESHOLD, DEFAULT_TEMPERATURE, GeoCLIPEngine
 from .map_tools import fetch_satellite_view, fetch_streetview, geocode_place
 from .ocr_engine import OCREngine
+from .plonk_engine import PlonkEngine
 from .schemas import Candidate, LocateResult, OCRItem
 from .vlm_client import VLMClient
 
 VALID_MODES = ("auto", "local", "vlm", "hybrid")
 L1_FASTPATH_THRESHOLD = DEFAULT_FASTPATH_THRESHOLD  # 0.80
 L2_CONFIDENT_THRESHOLD = 0.65
+CONSENSUS_L1_MAX_DIST_KM = 50.0
+ANTIPODAL_GUARD_KM = 4000.0
 
 # 通用中文/英文地名与设施关键词（不针对任何具体测试城市硬编码）
 _ZH_GEO_KW = re.compile(r"(站|路|街|广场|鼓楼|府衙|桥|山|湖|市|县|区|大道|图书馆|博物馆|國書馆|国書馆|公园)")
@@ -131,12 +134,152 @@ def _dedup_candidates_km(candidates: list[Candidate], min_sep_km: float = 5.0, l
     return picked
 
 
+def _merge_dedup_candidates(
+    primary: list[Candidate],
+    secondary: list[Candidate],
+    min_sep_km: float = 25.0,
+    top_k: int = 5,
+) -> list[Candidate]:
+    """合并两组候选列表并按空间间距 min_sep_km 去重，最多保留 top_k 条。"""
+    merged: list[Candidate] = []
+    for c in primary + secondary:
+        if any(haversine_km(c.lat, c.lon, m.lat, m.lon) <= min_sep_km for m in merged):
+            continue
+        merged.append(c)
+        if len(merged) >= max(1, top_k):
+            break
+    return merged
+
+
+def _fuse_l1_engines(
+    geo_res: LocateResult,
+    plonk_res: LocateResult,
+    top_k: int,
+    mode: str,
+) -> LocateResult:
+    """融合检索式 GeoCLIP 与生成式 PLONK-YFCC 的 L1 输出（含空间共识与跨半球防飘飞保护）。"""
+    g_cands = geo_res.candidates
+    p_cands = plonk_res.candidates
+    if not g_cands:
+        return plonk_res
+    if not p_cands:
+        return geo_res
+
+    g1 = g_cands[0]
+    p1 = p_cands[0]
+    p_g = max(0.0, min(1.0, float(geo_res.calibrated_prob_25km)))
+    raw_p_p = plonk_res.plonk_prob_25km if plonk_res.plonk_prob_25km is not None else plonk_res.calibrated_prob_25km
+    p_p = max(0.0, min(1.0, float(raw_p_p)))
+    spread_km: float | None = plonk_res.plonk_spread_km
+    spread_label = f"{spread_km:.0f} km" if spread_km is not None else "unknown"
+    dist_gp = float(haversine_km(g1.lat, g1.lon, p1.lat, p1.lon))
+
+    notes = list(geo_res.notes) + [n for n in plonk_res.notes if n not in geo_res.notes]
+
+    # 情况 1：跨范式空间共识（GeoCLIP 与 PLONK-YFCC 独立落在 50 km 内）
+    if dist_gp <= CONSENSUS_L1_MAX_DIST_KM:
+        plonk_tight = spread_km is not None and spread_km <= 35.0
+        # 仅当 PLONK 粒子紧致时才按满权重做 Noisy-OR；若全球散落仅主簇凑巧靠近 GeoCLIP，则折减避免假快路径
+        plonk_weight = 0.75 if plonk_tight else (0.35 if (spread_km is not None and spread_km <= 200.0) else 0.15)
+        wg = max(0.15, p_g)
+        wp = max(0.15, p_p * (1.0 if plonk_tight else 0.4))
+        c_lat, c_lon = spherical_weighted_centroid([g1.lat, p1.lat], [g1.lon, p1.lon], [wg, wp])
+        conf = min(0.96, 1.0 - (1.0 - p_g) * (1.0 - plonk_weight * p_p))
+        head = Candidate(
+            lat=round(c_lat, 5),
+            lon=round(c_lon, 5),
+            prob=round(conf, 6),
+            place=g1.place or p1.place,
+            source="l1_consensus",
+            radius_km=estimate_uncertainty_radius_km(conf),
+            reason=(
+                f"GeoCLIP 与 PLONK-YFCC 跨范式共识（仅相距 {dist_gp:.1f} km，PLONK 离散={spread_label}）｜"
+                f"GeoCLIP={p_g * 100:.1f}%, PLONK={p_p * 100:.1f}% → 融合={conf * 100:.1f}%"
+            ),
+        )
+        merged = _merge_dedup_candidates([head], g_cands + p_cands, min_sep_km=25.0, top_k=top_k)
+        is_fast = conf >= L1_FASTPATH_THRESHOLD and plonk_tight and mode != "hybrid"
+        stage = "L1_consensus_fastpath" if is_fast else "L1_consensus_low_conf"
+        notes.append(
+            f"GeoCLIP 与 PLONK-YFCC 达成空间共识（{dist_gp:.1f} km <= {CONSENSUS_L1_MAX_DIST_KM:.0f} km, "
+            f"PLONK 离散={spread_label}），融合置信={conf * 100:.1f}%"
+        )
+        if conf >= L1_FASTPATH_THRESHOLD and not plonk_tight:
+            notes.append("PLONK 粒子离散度偏大 (>35 km)，不触发共识快路径，转入 OCR/VLM 复核")
+        geo_res.candidates = merged
+        geo_res.route_stage = stage
+        geo_res.calibrated_prob_25km = round(conf, 6)
+        geo_res.plonk_prob_25km = round(p_p, 6)
+        geo_res.plonk_spread_km = spread_km
+        geo_res.estimated_radius_km = estimate_uncertainty_radius_km(conf)
+        geo_res.notes = notes
+        return geo_res
+
+    # 情况 2：分歧（> 50 km）
+    notes.append(
+        f"GeoCLIP 与 PLONK-YFCC 分歧 {dist_gp:.0f} km（GeoCLIP={p_g * 100:.1f}%, "
+        f"PLONK={p_p * 100:.1f}%, spread_med={spread_label}）"
+    )
+    plonk_leads = False
+
+    if dist_gp > ANTIPODAL_GUARD_KM:
+        # 跨半球/对跖点防飘飞保护（修复 v2_005 丽江雪山 / v2_068 祁连山式 18,000 km 极端飞点）
+        if p_g >= 0.85 and p_p < 0.35 and mode != "hybrid":
+            stage = "L1_geoclip_fastpath"
+            leader_cands = _merge_dedup_candidates(g_cands, [p1] + p_cands[1:], min_sep_km=25.0, top_k=top_k)
+            cal_out = p_g
+            notes.append("触发跨半球保护：GeoCLIP 极高置信且 PLONK 置信偏低，保留 GeoCLIP 快路径并将 PLONK 列为备选")
+        elif spread_km is not None and spread_km <= 80.0 and p_p >= p_g + 0.15:
+            stage = "L1_l1_disagree"
+            leader_cands = _merge_dedup_candidates([p1, g1], p_cands[1:] + g_cands[1:], min_sep_km=25.0, top_k=top_k)
+            cal_out = round(p_p * 0.90, 6)
+            plonk_leads = True
+            notes.append("跨半球分歧但 PLONK 粒子极其紧致且置信明显更高：暂列 PLONK 为主假设，强制升级核验并保留 GeoCLIP 为 #2")
+        else:
+            stage = "L1_l1_disagree"
+            leader_cands = _merge_dedup_candidates([g1, p1], g_cands[1:] + p_cands[1:], min_sep_km=25.0, top_k=top_k)
+            cal_out = round(p_g * 0.85, 6)
+            notes.append("触发跨半球防飘飞保护：禁止 PLONK 单独覆盖 GeoCLIP，强制升级 OCR/VLM 核验并同时保留双假设")
+    else:
+        # 中等分歧（50 ~ 4000 km）
+        if p_g >= L1_FASTPATH_THRESHOLD and p_p < 0.45 and mode != "hybrid":
+            stage = "L1_geoclip_fastpath"
+            leader_cands = _merge_dedup_candidates(g_cands, [p1] + p_cands[1:], min_sep_km=25.0, top_k=top_k)
+            cal_out = p_g
+            notes.append("中等分歧下 GeoCLIP 达快路径且 PLONK 偏弱，维持 GeoCLIP 快路径")
+        elif p_p > p_g:
+            stage = "L1_l1_disagree"
+            leader_cands = _merge_dedup_candidates([p1, g1], p_cands[1:] + g_cands[1:], min_sep_km=25.0, top_k=top_k)
+            cal_out = round(p_p * 0.92, 6)
+            plonk_leads = True
+            notes.append("中等分歧：PLONK 校准置信度较高，暂列主假设并升级核验")
+        else:
+            stage = "L1_l1_disagree"
+            leader_cands = _merge_dedup_candidates([g1, p1], g_cands[1:] + p_cands[1:], min_sep_km=25.0, top_k=top_k)
+            cal_out = round(p_g * 0.92, 6)
+            notes.append("中等分歧：GeoCLIP 校准置信度较高，暂列主假设并升级核验")
+
+    geo_res.candidates = leader_cands
+    geo_res.route_stage = stage
+    if plonk_leads:
+        # 同步主假设概率统计，避免 to_eval_record 把 PLONK 坐标和 GeoCLIP raw 概率混配
+        geo_res.top1_prob_raw = plonk_res.top1_prob_raw
+        geo_res.region_prob_25km = plonk_res.region_prob_25km
+    geo_res.calibrated_prob_25km = round(cal_out, 6)
+    geo_res.plonk_prob_25km = round(p_p, 6)
+    geo_res.plonk_spread_km = spread_km
+    geo_res.estimated_radius_km = estimate_uncertainty_radius_km(cal_out)
+    geo_res.notes = notes
+    return geo_res
+
+
 class GeoLocatorPipeline:
     """四级漏斗定位管道（支持依赖注入以便单元测试 Mock）。"""
 
     def __init__(
         self,
         geoclip_engine: GeoCLIPEngine | None = None,
+        plonk_engine: PlonkEngine | None = None,
         ocr_engine: OCREngine | None = None,
         vlm_client: VLMClient | None = None,
         geocode_fn: Callable[..., list[dict]] | None = None,
@@ -145,6 +288,7 @@ class GeoLocatorPipeline:
         exif_fn: Callable[[str | Path], dict] | None = None,
     ):
         self.geoclip = geoclip_engine or GeoCLIPEngine()
+        self.plonk = plonk_engine or PlonkEngine()
         self.ocr = ocr_engine or OCREngine()
         self.vlm = vlm_client or VLMClient()
         self.geocode_fn = geocode_fn or geocode_place
@@ -226,8 +370,9 @@ class GeoLocatorPipeline:
         attach_satellite: bool = False,
         top_k: int = 5,
         zoom: int = 16,
+        use_plonk: bool = True,
     ) -> LocateResult:
-        """执行 L0 → L1 → L1.5 → L2 → L3 四级漏斗定位（mode='vlm' 完全跳过 L1/L1.5）。"""
+        """执行 L0 → L1(GeoCLIP ± PLONK-YFCC) → L1.5 → L2 → L3 四级漏斗定位。"""
         if mode not in VALID_MODES:
             raise ValueError(f"不支持的定位模式: {mode!r}，可选值为 {VALID_MODES}")
 
@@ -299,18 +444,19 @@ class GeoLocatorPipeline:
                 zoom=zoom,
             )
 
-        # ==================== 探测本地 GeoCLIP 可用性（支持轻量独立插件） ====================
+        # ==================== 探测本地 GeoCLIP / PLONK-YFCC 可用性（支持轻量独立插件） ====================
         geoclip_avail = getattr(self.geoclip, "is_available", lambda: True)()
+        plonk_avail = bool(use_plonk) and getattr(self.plonk, "is_available", lambda: False)()
         ocr_avail = getattr(self.ocr, "is_available", lambda: True)()
 
-        if not geoclip_avail:
+        if not geoclip_avail and not plonk_avail:
             if mode == "local":
                 raise RuntimeError(
-                    "当前为轻量独立环境，未安装本地 GeoCLIP 依赖（torch / geoclip），无法运行 mode='local'。"
+                    "当前为轻量独立环境，未安装本地 GeoCLIP 或 PLONK-YFCC 依赖，无法运行 mode='local'。"
                     "请配置 VLM_API_KEY / VLM_MODEL 后改用 mode='vlm'，或按提示安装本地视觉可选依赖。"
                 )
             if self.vlm.is_configured:
-                notes.append("当前为轻量独立环境（未安装 GeoCLIP），已跳过 L1 直接进入 L2 VLM 推理")
+                notes.append("当前为轻量独立环境（未安装 GeoCLIP/PLONK），已跳过 L1 直接进入 L2 VLM 推理")
                 ocr_items = self.ocr.extract(img_path) if ocr_avail else []
                 if not ocr_avail:
                     notes.append("未安装 RapidOCR，以纯图像模式调用 VLM")
@@ -334,22 +480,40 @@ class GeoLocatorPipeline:
                     zoom=zoom,
                 )
             raise RuntimeError(
-                "当前为轻量独立环境：既未安装本地 GeoCLIP（torch / geoclip），也未配置 VLM_API_KEY / VLM_MODEL。"
+                "当前为轻量独立环境：既未安装本地 GeoCLIP / PLONK-YFCC，也未配置 VLM_API_KEY / VLM_MODEL。"
                 "请在环境中配置 VLM_API_KEY + VLM_MODEL（可免装 PyTorch 直接定位），"
-                "或安装可选本地依赖启用离线 GeoCLIP/RapidOCR。"
+                "或安装可选本地依赖启用离线定位。"
             )
 
-        # ==================== L1：GeoCLIP 校准检索（快路径） ====================
-        geo_res = self.geoclip.predict(
-            img_path,
-            top_k=top_k,
-            temperature=DEFAULT_TEMPERATURE,
-            fastpath_threshold=L1_FASTPATH_THRESHOLD,
-        )
-        geo_res.exif_info = exif_info
-        geo_res.notes = notes + geo_res.notes
+        # ==================== L1：GeoCLIP 与可选 PLONK-YFCC 跨范式融合 ====================
+        if geoclip_avail:
+            geo_res = self.geoclip.predict(
+                img_path,
+                top_k=top_k,
+                temperature=DEFAULT_TEMPERATURE,
+                fastpath_threshold=L1_FASTPATH_THRESHOLD,
+            )
+            geo_res.exif_info = exif_info
+            geo_res.notes = notes + geo_res.notes
 
-        if geo_res.calibrated_prob_25km >= L1_FASTPATH_THRESHOLD and mode != "hybrid":
+            if plonk_avail:
+                try:
+                    plonk_res = self.plonk.predict(img_path, top_k=top_k)
+                    geo_res = _fuse_l1_engines(geo_res, plonk_res, top_k=top_k, mode=mode)
+                except Exception as e:
+                    geo_res.notes.append(f"PLONK-YFCC 调用失败，已平滑回退到单 GeoCLIP L1: {e}")
+        else:
+            # 仅安装了 PLONK-YFCC（无 GeoCLIP）
+            geo_res = self.plonk.predict(img_path, top_k=top_k, fastpath_threshold=L1_FASTPATH_THRESHOLD)
+            geo_res.exif_info = exif_info
+            geo_res.notes = notes + ["仅检测到 PLONK-YFCC 本地引擎，直接用作 L1"] + geo_res.notes
+
+        l1_fastpath = geo_res.route_stage in (
+            "L1_geoclip_fastpath",
+            "L1_consensus_fastpath",
+            "L1_plonk_fastpath",
+        )
+        if l1_fastpath and mode != "hybrid":
             if attach_satellite:
                 self._attach_top1_satellite(geo_res, zoom=zoom)
             return geo_res

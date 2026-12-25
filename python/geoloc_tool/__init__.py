@@ -14,8 +14,9 @@
     - web_app.py        : 本地 FastAPI + Leaflet 交互式地图工作台
 """
 from .pipeline import GeoLocatorPipeline
+from .plonk_engine import PlonkEngine
 from .schemas import Candidate, LocateResult, OCRItem
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
-__all__ = ["__version__", "Candidate", "GeoLocatorPipeline", "LocateResult", "OCRItem"]
+__all__ = ["__version__", "Candidate", "GeoLocatorPipeline", "LocateResult", "OCRItem", "PlonkEngine"]

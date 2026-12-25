@@ -12,7 +12,6 @@ import os
 import shutil
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -22,11 +21,13 @@ from PIL import Image
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .geoclip_engine import MAX_IMAGE_PIXELS, load_clean_rgb
+from .image_tools import crop_and_zoom
 from .map_tools import get_cache_dir
 from .pipeline import VALID_MODES, GeoLocatorPipeline
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
-ALLOWED_UPLOAD_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+ALLOWED_UPLOAD_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_CACHE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 STATIC_INDEX_PATH = Path(__file__).resolve().parent / "static" / "index.html"
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -48,11 +49,22 @@ class LocateSampleRequest(BaseModel):
 
     sample_id: str
     use_exif: bool = True
+    use_plonk: bool = True
     mode: str = "auto"
     enable_l3: bool = True
     attach_satellite: bool = True
     top_k: int = Field(5, ge=1, le=20)
     zoom: int = Field(16, ge=1, le=19)
+
+
+class CropZoomRequest(BaseModel):
+    """按需裁剪放大取证请求（仅允许操作缓存目录内的已上传图片，防任意路径读取）。"""
+
+    cache_subpath: str
+    box: list[float] = Field(..., min_length=4, max_length=4)
+    min_long_edge: int = Field(960, ge=64, le=2048)
+    run_ocr: bool = False
+    ocr_min_score: float = Field(0.50, ge=0.0, le=1.0)
 
 
 def _load_sample_catalog(repo_root: Path = _REPO_ROOT) -> list[dict[str, str]]:
@@ -67,10 +79,14 @@ def _load_sample_catalog(repo_root: Path = _REPO_ROOT) -> list[dict[str, str]]:
             for row in csv.DictReader(f):
                 sid = str(row.get("id", "")).strip()
                 fname = str(row.get("filename", "")).strip()
-                if not sid or not fname:
+                if not sid or not fname or Path(fname).name != fname or ".." in Path(fname).parts:
                     continue
-                img_p = img_dir / fname
-                if not img_p.exists():
+                img_p = (img_dir / fname).resolve()
+                try:
+                    img_p.relative_to(img_dir.resolve())
+                except ValueError:
+                    continue
+                if not img_p.exists() or not img_p.is_file():
                     continue
                 by_id[sid] = {
                     "id": sid,
@@ -103,7 +119,7 @@ def _to_cache_url(path_str: str | None, base_dir: Path) -> str | None:
 
 def _safe_cache_file(subpath: str, base_dir: Path) -> Path:
     """严格校验 /api/cache/{subpath}，防止目录穿越与非图片文件泄露。"""
-    raw = unquote(subpath or "")
+    raw = subpath or ""
     if not raw or "\x00" in raw or "\\" in raw:
         raise HTTPException(status_code=400, detail="非法缓存路径")
     rel = Path(raw)
@@ -141,12 +157,26 @@ def _validate_and_save_upload(upload_bytes: bytes, filename: str | None, uploads
 
     try:
         with Image.open(save_path) as img:
+            w, h = img.size
+            if w <= 0 or h <= 0 or (w * h) > MAX_IMAGE_PIXELS:
+                raise ValueError(f"图片分辨率过大 ({w}x{h})，超过安全上限 {MAX_IMAGE_PIXELS:,} 像素")
             img.verify()
     except Exception as e:
         save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"无效或已损坏的图片文件: {e}") from e
 
     return save_path
+
+
+def _strip_saved_upload_exif(path: Path) -> None:
+    """按盲测要求剥离已保存上传图的 EXIF，避免 /api/cache/uploads 返回含 GPS 原图。"""
+    clean = load_clean_rgb(path)
+    if path.suffix.lower() == ".png":
+        clean.save(path, format="PNG")
+    elif path.suffix.lower() == ".webp":
+        clean.save(path, format="WEBP", quality=92)
+    else:
+        clean.save(path, format="JPEG", quality=92)
 
 
 def create_app(
@@ -187,9 +217,10 @@ def create_app(
             "status": "ok",
             "version": __version__,
             "geoclip_available": bool(getattr(pipe.geoclip, "is_available", lambda: True)()),
+            "plonk_available": bool(getattr(pipe.plonk, "is_available", lambda: False)()),
             "ocr_available": bool(getattr(pipe.ocr, "is_available", lambda: True)()),
-            "vlm_configured": bool(pipe.vlm.is_configured),
-            "vlm_model": pipe.vlm.model,
+            "vlm_configured": bool(getattr(pipe.vlm, "is_configured", False)),
+            "vlm_model": str(getattr(pipe.vlm, "model", "")),
             "amap_configured": bool(os.environ.get("AMAP_API_KEY", "").strip()),
             "mapillary_configured": bool(os.environ.get("MAPILLARY_ACCESS_TOKEN", "").strip()),
             "has_samples": bool(samples),
@@ -217,6 +248,8 @@ def create_app(
         uploads_dir.mkdir(parents=True, exist_ok=True)
         copy_path = uploads_dir / f"sample_{item['id']}_{uuid4().hex[:8]}{src_path.suffix.lower()}"
         shutil.copy2(src_path, copy_path)
+        if not req.use_exif:
+            await run_in_threadpool(_strip_saved_upload_exif, copy_path)
 
         try:
             result = await run_in_threadpool(
@@ -228,6 +261,7 @@ def create_app(
                 attach_satellite=req.attach_satellite,
                 top_k=req.top_k,
                 zoom=req.zoom,
+                use_plonk=req.use_plonk,
             )
         except (ValueError, RuntimeError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
@@ -243,6 +277,7 @@ def create_app(
     async def locate_image(
         file: UploadFile = File(...),
         use_exif: bool = Form(True),
+        use_plonk: bool = Form(True),
         mode: str = Form("auto"),
         enable_l3: bool = Form(True),
         attach_satellite: bool = Form(True),
@@ -258,6 +293,8 @@ def create_app(
 
         raw = await file.read(MAX_UPLOAD_BYTES + 1)
         saved_path = _validate_and_save_upload(raw, file.filename, uploads_dir)
+        if not use_exif:
+            await run_in_threadpool(_strip_saved_upload_exif, saved_path)
 
         try:
             result = await run_in_threadpool(
@@ -269,11 +306,32 @@ def create_app(
                 attach_satellite=attach_satellite,
                 top_k=top_k,
                 zoom=zoom,
+                use_plonk=use_plonk,
             )
         except (ValueError, RuntimeError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
         return _enrich_payload(result, saved_path)
+
+    @app.post("/api/crop_zoom")
+    async def crop_zoom_endpoint(req: CropZoomRequest) -> dict[str, Any]:
+        target = _safe_cache_file(req.cache_subpath, base_cache_dir)
+        try:
+            out = await run_in_threadpool(
+                crop_and_zoom,
+                target,
+                box=req.box,
+                min_long_edge=req.min_long_edge,
+                cache_dir=base_cache_dir,
+                run_ocr=req.run_ocr,
+                ocr_engine=pipe.ocr if req.run_ocr else None,
+                ocr_min_score=req.ocr_min_score,
+            )
+        except (ValueError, FileNotFoundError, RuntimeError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+        out["crop_url"] = _to_cache_url(out.get("path"), base_cache_dir)
+        return out
 
     @app.post("/api/satellite")
     async def fetch_satellite(req: SatelliteRequest) -> dict[str, Any]:
@@ -317,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"启动 GeoLoc Workbench: http://{args.host}:{args.port}")
     uvicorn.run(
-        "geoloc_tool.web_app:app",
+        "geoloc_tool.web_app:app" if args.reload else app,
         host=args.host,
         port=args.port,
         reload=args.reload,

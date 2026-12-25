@@ -33,7 +33,25 @@ Input Image
 | `vlm` | L0 → **Pure-image L2 VLM** → low-conf L3 | **No (0 calls)** | Raises error explicitly |
 | `hybrid` | L0 → L1 (**no fastpath**) → L1.5 OCR → L2 fused VLM → L3 | Yes | Falls back to local with note |
 
-All plugin hosts expose the same **8 tools**: `geoloc_runtime_status`, `geoloc_exif_inspect`, `geoloc_geoclip_locate`, `geoloc_ocr_extract`, `geoloc_geocode_place`, `geoloc_fetch_satellite`, `geoloc_fetch_streetview`, and `geoloc_locate_image`.
+All plugin hosts expose the same **10 tools**: `geoloc_runtime_status`, `geoloc_exif_inspect`, `geoloc_geoclip_locate`, `geoloc_plonk_locate` (optional PLONK-YFCC spherical flow matching), `geoloc_crop_zoom` (on-demand forensic zoom for VLM/human inspection), `geoloc_ocr_extract`, `geoloc_geocode_place`, `geoloc_fetch_satellite`, `geoloc_fetch_streetview`, and `geoloc_locate_image`.
+
+### What's New in v0.5.0 (Backed by `visual-geoloc-bench` V2, `n = 120`)
+
+- **Optional `PLONK-YFCC` L1 Engine (`geoloc_plonk_locate`)**: DINOv2-L/14-reg + Riemannian Flow Matching on $\mathcal{S}^2$ (`K=64` particles in a single backbone pass, ~1.30 GB disk / ~1.34 GB VRAM, ~232 ms on RTX 5060). Boosts China hot cities `Acc@25` (`25% -> 45%`), pure nature (`20% -> 40%`), and stays flat under compression/blur.
+- **Cross-Paradigm L1 Consensus & Antipodal Safeguard**: When GeoCLIP and PLONK-YFCC agree within `50 km`, combines them via spherical weighted centroid + Noisy-OR probability (`L1_consensus_fastpath`). On cross-hemisphere disagreement (`> 4000 km`), blocks wide-spread PLONK outliers from overwriting GeoCLIP and keeps both hypotheses visible.
+- **On-Demand Forensic Crop-Zoom (`geoloc_crop_zoom`)**: Pure-Pillow normalized-box cropping & bicubic upscaling (EXIF-stripped) for VLM/human reading of distant signs — deliberately NOT wired into blind rule-based geocoding.
+
+#### Verified `v0.4.0 → v0.5.0` Upgrade Benchmark (`dataset_v2`, `n = 120`, RTX 5060, zero EXIF)
+
+| Version / Model | Median km | P90 km | `Acc@25` (`95% CI`) | `Acc@200` | `Top10@25` | `ECE` (5-bin) | `Spearman ρ` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v0.4.0` (`m4_local`, GeoCLIP + OCR) | 181.5 | 1917.4 | 32.5% [24.2, 40.8] | 51.7% | 51.7% | **0.0348** | 0.6103 |
+| `PLONK-YFCC` alone (`K=64`) | 253.1 | 2132.9 | 38.3% [30.0, 46.7] | 46.7% | 47.5% | 0.0809 | 0.6867 |
+| **`v0.5.0` (`plugin`, GeoCLIP + PLONK + OCR)** | **123.8** | **1685.8** | **42.5% [33.3, 51.7]** | **53.3%** | **56.7%** | 0.0468 | **0.6972** |
+
+- Paired significance vs `v0.4.0`: **McNemar `Acc@25` `+13 vs +1` (`p = 0.00183`)**; wins across every tier (`T1: 60.0% → 66.7%`, `T2: 33.3% → 43.3%`, `T3: 16.7% → 20.0%`, `T4: 20.0% → 40.0%`) and region (`Global_Hot: 60.0% → 72.5%`, `CN_Hot: 25.0% → 40.0%` median `489.6 → 123.1 km`, `CN_NonHot: 12.5% → 15.0%`).
+- Consensus fastpath (`n = 120`): `23/120 (19.2%)` routed via `L1_consensus_fastpath` at **`91.3% Acc@25`** (median **`0.5 km`**); on the aligned `n = 40` Gemini subset, saves **`22.5%` (9/40)** calls while keeping `Acc@25 = 77.5%`, median **`0.68 km`**, and `Acc@750 = 100.0%`.
+- Antipodal safeguard confirmed on real outliers: `v2_005` (Yulong Snow Mountain, PLONK `18,279 km`) held at `199.6 km`; `v2_068` (Qilian Mountains, PLONK `18,490 km`) held at `1,013.5 km`; `v2_012` (Beijing Haidian) rescued `7,041.1 km → 5.5 km`.
 
 ---
 
@@ -109,7 +127,12 @@ pip install --no-cache-dir -e ".[all,dev]"
 ```
 
 ```bash
+# Optional PLONK-YFCC L1 engine (install diff-plonk with --no-deps to avoid downgrading numpy/scipy):
+pip install --no-cache-dir --disable-pip-version-check "scipy>=1.15" geoopt geos torchdiffeq einops accelerate
+pip install --no-cache-dir --disable-pip-version-check --no-deps diff-plonk
+
 geoloc my_photo.jpg --mode local --satellite
+geoloc my_photo.jpg --no-plonk --mode local
 geoloc my_photo.jpg --ignore-exif --mode vlm --json
 geoloc-web    # opens http://127.0.0.1:8765 (loopback only)
 ```
@@ -124,7 +147,7 @@ geoloc-web    # opens http://127.0.0.1:8765 (loopback only)
 | `AMAP_API_KEY` | Amap geocoding for Chinese queries (`GCJ-02 → WGS-84`) | Free OSM Photon is used if unset |
 | `MAPILLARY_ACCESS_TOKEN` | Street-view photo lookup via Mapillary | Gracefully returns `available=false` if unset |
 | `GEOLOC_PYTHON` | Override managed Python interpreter | Validated for Python `>=3.10` and core deps |
-| `GEOLOC_DATA_DIR` / `GEOLOC_CACHE_DIR` / `HF_HOME` | Override data/cache/model directories | Defaults under `~/.dsh-geoloc` or `${PLUGIN_DATA}` |
+| `GEOLOC_DATA_DIR` / `GEOLOC_CACHE_DIR` / `HF_HOME` / `TORCH_HOME` | Override data/cache/model directories | Defaults under `~/.dsh-geoloc` or `${PLUGIN_DATA}` |
 
 ---
 

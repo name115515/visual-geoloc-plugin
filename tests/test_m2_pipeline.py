@@ -40,6 +40,47 @@ class _DummyGeoCLIP:
         )
 
 
+class _DummyPlonk:
+    def __init__(
+        self,
+        available: bool = False,
+        lat: float = 40.75,
+        lon: float = -73.99,
+        cal_prob: float = 0.70,
+        spread_km: float = 12.0,
+        should_raise: bool = False,
+    ):
+        self._available = available
+        self.lat = lat
+        self.lon = lon
+        self.cal_prob = cal_prob
+        self.spread_km = spread_km
+        self.should_raise = should_raise
+        self.calls = 0
+
+    def is_available(self) -> bool:
+        return self._available
+
+    def predict(self, image_path, **kwargs):
+        self.calls += 1
+        if self.should_raise:
+            raise RuntimeError("simulated plonk failure")
+        is_fast = self.cal_prob >= 0.80 and self.spread_km <= 35.0
+        return LocateResult(
+            image_path=str(image_path),
+            exif_stripped=True,
+            mode="local_l1_plonk",
+            route_stage="L1_plonk_fastpath" if is_fast else "L1_plonk_low_conf",
+            candidates=[Candidate(lat=self.lat, lon=self.lon, prob=self.cal_prob, source="plonk_yfcc")],
+            top1_prob_raw=self.cal_prob,
+            region_prob_25km=self.cal_prob,
+            calibrated_prob_25km=self.cal_prob,
+            plonk_prob_25km=self.cal_prob,
+            plonk_spread_km=self.spread_km,
+            estimated_radius_km=10.0 if is_fast else 200.0,
+        )
+
+
 class _DummyOCR:
     def __init__(self, items=None):
         self.items = items or []
@@ -123,7 +164,9 @@ class TestM2Pipeline(unittest.TestCase):
                 p, "JPEG", exif=build_gps_exif_bytes(31.2304, 121.4737)
             )
             geo = _DummyGeoCLIP(cal_prob=0.95)
-            pipe = GeoLocatorPipeline(geoclip_engine=geo, ocr_engine=_DummyOCR(), vlm_client=_DummyVLM(False))
+            pipe = GeoLocatorPipeline(
+                geoclip_engine=geo, plonk_engine=_DummyPlonk(False), ocr_engine=_DummyOCR(), vlm_client=_DummyVLM(False),
+            )
 
             # 默认 use_exif=True -> L0 命中直接返回，不调用 GeoCLIP
             r1 = pipe.locate(p, use_exif=True)
@@ -184,6 +227,7 @@ class TestM2Pipeline(unittest.TestCase):
 
             r_cons = GeoLocatorPipeline(
                 geoclip_engine=_DummyGeoCLIP(0.20),
+                plonk_engine=_DummyPlonk(False),
                 ocr_engine=_DummyOCR([
                     OCRItem("登峰大道（北）", 0.95, 10000.0),
                     OCRItem("红都大道（东）", 0.95, 9500.0),
@@ -211,7 +255,7 @@ class TestM2Pipeline(unittest.TestCase):
 
             vlm_ok = _DummyVLM(configured=True, l2_conf=0.88)
             r_lite = GeoLocatorPipeline(
-                geoclip_engine=_MissingGeoCLIP(), ocr_engine=_MissingOCR(), vlm_client=vlm_ok
+                geoclip_engine=_MissingGeoCLIP(), plonk_engine=_DummyPlonk(False), ocr_engine=_MissingOCR(), vlm_client=vlm_ok
             ).locate(p, mode="auto")
             self.assertEqual(r_lite.mode, "vlm_only")
             self.assertEqual(r_lite.route_stage, "L2_vlm_confident")
@@ -220,7 +264,7 @@ class TestM2Pipeline(unittest.TestCase):
             # 轻量环境（无 GeoCLIP）+ 无 VLM Key -> 抛出清晰 RuntimeError
             with self.assertRaises(RuntimeError):
                 GeoLocatorPipeline(
-                    geoclip_engine=_MissingGeoCLIP(), ocr_engine=_MissingOCR(), vlm_client=_DummyVLM(False)
+                    geoclip_engine=_MissingGeoCLIP(), plonk_engine=_DummyPlonk(False), ocr_engine=_MissingOCR(), vlm_client=_DummyVLM(False)
                 ).locate(p, mode="auto")
 
     def test_pipeline_routing_l1_l2_l3_and_fallback(self):
@@ -239,7 +283,7 @@ class TestM2Pipeline(unittest.TestCase):
             # 1) L1 快路径（不调用 VLM）
             vlm_hi = _DummyVLM(configured=True, l2_conf=0.88)
             r_l1 = GeoLocatorPipeline(
-                geoclip_engine=_DummyGeoCLIP(0.92), ocr_engine=_DummyOCR(), vlm_client=vlm_hi
+                geoclip_engine=_DummyGeoCLIP(0.92), plonk_engine=_DummyPlonk(False), ocr_engine=_DummyOCR(), vlm_client=vlm_hi
             ).locate(p)
             self.assertEqual(r_l1.route_stage, "L1_geoclip_fastpath")
             self.assertEqual(vlm_hi.l2_calls, 0)
@@ -247,6 +291,7 @@ class TestM2Pipeline(unittest.TestCase):
             # 2) L2 高置信（不触发 L3）
             r_l2 = GeoLocatorPipeline(
                 geoclip_engine=_DummyGeoCLIP(0.20),
+                plonk_engine=_DummyPlonk(False),
                 ocr_engine=_DummyOCR(),
                 vlm_client=vlm_hi,
                 satellite_fn=fake_sat,
@@ -260,6 +305,7 @@ class TestM2Pipeline(unittest.TestCase):
             vlm_lo = _DummyVLM(configured=True, l2_conf=0.40)
             r_l3 = GeoLocatorPipeline(
                 geoclip_engine=_DummyGeoCLIP(0.20),
+                plonk_engine=_DummyPlonk(False),
                 ocr_engine=_DummyOCR(),
                 vlm_client=vlm_lo,
                 satellite_fn=fake_sat,
@@ -275,6 +321,7 @@ class TestM2Pipeline(unittest.TestCase):
 
             r_fb = GeoLocatorPipeline(
                 geoclip_engine=_DummyGeoCLIP(0.20),
+                plonk_engine=_DummyPlonk(False),
                 ocr_engine=_DummyOCR([OCRItem("绵阳站", 0.99, 10000.0)]),
                 vlm_client=_DummyVLM(configured=False),
                 geocode_fn=fake_geo,
@@ -348,7 +395,7 @@ class TestM2Pipeline(unittest.TestCase):
             # 5) mode="hybrid"：即使 GeoCLIP>=0.80 也不短路，强制融合 GeoCLIP+OCR+VLM
             geo5, ocr5, vlm5 = _DummyGeoCLIP(0.95), _DummyOCR([OCRItem("绵阳站", 0.99, 10000.0)]), _DummyVLM(True, l2_conf=0.85)
             r_hyb = GeoLocatorPipeline(
-                geoclip_engine=geo5, ocr_engine=ocr5, vlm_client=vlm5,
+                geoclip_engine=geo5, plonk_engine=_DummyPlonk(False), ocr_engine=ocr5, vlm_client=vlm5,
             ).locate(p, mode="hybrid")
             self.assertEqual(geo5.calls, 1)
             self.assertEqual(ocr5.calls, 1)
@@ -388,6 +435,101 @@ class TestM2Pipeline(unittest.TestCase):
             client.analyze_image(p, geoclip_candidates=[Candidate(lat=48.85, lon=2.29, prob=0.8)])
             self.assertIn("GeoCLIP", captured[-1][0])
             self.assertIn("GeoCLIP", captured[-1][1])
+
+    def test_plonk_consensus_antipodal_guard_and_fallbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "scene.jpg"
+            Image.new("RGB", (32, 32), (100, 140, 180)).save(p, "JPEG")
+
+            # 1) 跨范式空间共识（相距 < 50 km）-> Noisy-OR 提权命中 L1_consensus_fastpath
+            vlm_ok = _DummyVLM(configured=True, l2_conf=0.90)
+            r_con = GeoLocatorPipeline(
+                geoclip_engine=_DummyGeoCLIP(0.60),
+                plonk_engine=_DummyPlonk(True, lat=40.75, lon=-73.99, cal_prob=0.72, spread_km=8.0),
+                ocr_engine=_DummyOCR(),
+                vlm_client=vlm_ok,
+            ).locate(p, mode="auto")
+            self.assertEqual(r_con.route_stage, "L1_consensus_fastpath")
+            self.assertEqual(r_con.candidates[0].source, "l1_consensus")
+            self.assertGreaterEqual(r_con.calibrated_prob_25km, 0.80)
+            self.assertEqual(vlm_ok.l2_calls, 0)
+
+            # 2) 跨半球对跖点防飘飞（GeoCLIP 纽约 vs PLONK 飘飞至南半球 >4000km 且离散大）
+            r_anti = GeoLocatorPipeline(
+                geoclip_engine=_DummyGeoCLIP(0.45),
+                plonk_engine=_DummyPlonk(True, lat=-33.86, lon=151.20, cal_prob=0.75, spread_km=420.0),
+                ocr_engine=_DummyOCR(),
+                vlm_client=_DummyVLM(configured=False),
+            ).locate(p, mode="local")
+            self.assertEqual(r_anti.route_stage, "L2_local_fallback")
+            self.assertEqual(r_anti.candidates[0].source, "geoclip")
+            self.assertEqual(r_anti.candidates[1].source, "plonk_yfcc")
+
+            # 3) 跨半球分歧但 PLONK 粒子极其紧致且置信度明显领先 -> 暂列 PLONK 为主假设，保留 GeoCLIP 为 #2
+            r_rescue = GeoLocatorPipeline(
+                geoclip_engine=_DummyGeoCLIP(0.15),
+                plonk_engine=_DummyPlonk(True, lat=39.98, lon=116.32, cal_prob=0.72, spread_km=12.0),
+                ocr_engine=_DummyOCR(),
+                vlm_client=_DummyVLM(configured=False),
+            ).locate(p, mode="local")
+            self.assertEqual(r_rescue.candidates[0].source, "plonk_yfcc")
+            self.assertEqual(r_rescue.candidates[1].source, "geoclip")
+            self.assertAlmostEqual(r_rescue.top1_prob_raw, 0.72, places=4)
+
+            # 3b) 共识距离 <= 50km 但 PLONK 粒子全球散落 (spread=8000km) -> 禁止触发共识快路径！
+            vlm_sc = _DummyVLM(configured=True, l2_conf=0.90)
+            r_scat = GeoLocatorPipeline(
+                geoclip_engine=_DummyGeoCLIP(0.78),
+                plonk_engine=_DummyPlonk(True, lat=40.75, lon=-73.99, cal_prob=0.60, spread_km=8000.0),
+                ocr_engine=_DummyOCR(),
+                vlm_client=vlm_sc,
+            ).locate(p, mode="auto")
+            self.assertNotEqual(r_scat.route_stage, "L1_consensus_fastpath")
+            self.assertEqual(vlm_sc.l2_calls, 1)
+
+            # 4) 中等分歧（50 ~ 4000 km）：选更高置信者为主假设
+            r_mid = GeoLocatorPipeline(
+                geoclip_engine=_DummyGeoCLIP(0.30),
+                plonk_engine=_DummyPlonk(True, lat=42.36, lon=-71.06, cal_prob=0.65, spread_km=18.0),
+                ocr_engine=_DummyOCR(),
+                vlm_client=_DummyVLM(configured=False),
+            ).locate(p, mode="local")
+            self.assertEqual(r_mid.candidates[0].source, "plonk_yfcc")
+            self.assertEqual(r_mid.candidates[1].source, "geoclip")
+
+            # 5) 仅安装 PLONK（无 GeoCLIP）
+            class _MissingGeo:
+                is_available = staticmethod(lambda: False)
+
+            r_only_plonk = GeoLocatorPipeline(
+                geoclip_engine=_MissingGeo(),
+                plonk_engine=_DummyPlonk(True, lat=31.23, lon=121.47, cal_prob=0.88, spread_km=10.0),
+                ocr_engine=_DummyOCR(),
+                vlm_client=_DummyVLM(configured=False),
+            ).locate(p, mode="auto")
+            self.assertEqual(r_only_plonk.route_stage, "L1_plonk_fastpath")
+            self.assertEqual(r_only_plonk.candidates[0].source, "plonk_yfcc")
+
+            # 6) use_plonk=False 与 PLONK 运行报错平滑降级到单 GeoCLIP
+            plonk_skip = _DummyPlonk(True, should_raise=True)
+            r_off = GeoLocatorPipeline(
+                geoclip_engine=_DummyGeoCLIP(0.92),
+                plonk_engine=plonk_skip,
+                ocr_engine=_DummyOCR(),
+                vlm_client=_DummyVLM(configured=False),
+            ).locate(p, use_plonk=False)
+            self.assertEqual(plonk_skip.calls, 0)
+            self.assertEqual(r_off.route_stage, "L1_geoclip_fastpath")
+
+            r_err = GeoLocatorPipeline(
+                geoclip_engine=_DummyGeoCLIP(0.92),
+                plonk_engine=plonk_skip,
+                ocr_engine=_DummyOCR(),
+                vlm_client=_DummyVLM(configured=False),
+            ).locate(p, use_plonk=True)
+            self.assertEqual(plonk_skip.calls, 1)
+            self.assertEqual(r_err.route_stage, "L1_geoclip_fastpath")
+            self.assertTrue(any("平滑回退" in n for n in r_err.notes))
 
 
 if __name__ == "__main__":

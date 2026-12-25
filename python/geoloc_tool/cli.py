@@ -26,6 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="定位模式：auto（快路径+自动降级）/ local（纯本地）/ vlm（纯多模态，不加载 GeoCLIP/OCR）/ hybrid（强制融合）",
     )
     p.add_argument("--no-verify", action="store_true", help="关闭 L3 低置信多候选卫星/街景核验")
+    p.add_argument("--no-plonk", action="store_true", help="禁用可选的 PLONK-YFCC 第二 L1 引擎与跨范式共识")
     p.add_argument("--satellite", action="store_true", help="强制为最终 Top-1 拉取 Esri 卫星俯视图")
     p.add_argument("--zoom", type=int, default=16, help="卫星图缩放级别（默认 16）")
     p.add_argument("--top-k", type=int, default=5, help="GeoCLIP 空间去重候选点数（默认 5）")
@@ -36,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     img_path = Path(args.image_path)
-    if not img_path.exists():
+    if not img_path.is_file():
         print(f"错误：找不到图片文件 {img_path}", file=sys.stderr)
         return 1
 
@@ -49,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         attach_satellite=args.satellite,
         top_k=args.top_k,
         zoom=args.zoom,
+        use_plonk=not args.no_plonk,
     )
 
     if args.json:
@@ -66,12 +68,16 @@ def main(argv: list[str] | None = None) -> int:
         f"已剥离 EXIF: {result.exif_stripped} | 经验半径: ±{result.estimated_radius_km:.0f} km"
     )
     if result.route_stage != "L0_exif_gps" and result.mode != "vlm_only":
-        print(
-            f"GeoCLIP 参考: 单点raw={result.top1_prob_raw * 100:5.2f}% | "
-            f"25km(T=1)={result.region_prob_25km * 100:5.2f}% | "
-            f"25km校准(T={result.temperature})={result.calibrated_prob_25km * 100:5.2f}% | "
-            f"密度(1km/25km)={result.pred_density_1km}/{result.pred_density_25km}"
-        )
+        if result.mode != "local_l1_plonk":
+            print(
+                f"GeoCLIP 参考: 单点raw={result.top1_prob_raw * 100:5.2f}% | "
+                f"25km(T=1)={result.region_prob_25km * 100:5.2f}% | "
+                f"25km校准(T={result.temperature})={result.calibrated_prob_25km * 100:5.2f}% | "
+                f"密度(1km/25km)={result.pred_density_1km}/{result.pred_density_25km}"
+            )
+        if result.plonk_prob_25km > 0.0 or result.plonk_spread_km is not None:
+            sp = f"{result.plonk_spread_km:.1f} km" if result.plonk_spread_km is not None else "N/A"
+            print(f"PLONK-YFCC 参考: 25km 校准簇置信={result.plonk_prob_25km * 100:5.2f}% | 粒子中位离散度={sp}")
 
     print("\nTop 候选位置:")
     for i, c in enumerate(result.candidates, start=1):

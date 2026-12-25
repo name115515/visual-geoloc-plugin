@@ -32,6 +32,11 @@ class _DummyGeoCLIP:
         )
 
 
+class _DummyPlonk:
+    def is_available(self):
+        return False
+
+
 class _DummyOCR:
     def extract(self, image_path):
         return []
@@ -75,6 +80,7 @@ class TestM4Web(unittest.TestCase):
 
         self.pipeline = GeoLocatorPipeline(
             geoclip_engine=_DummyGeoCLIP(),
+            plonk_engine=_DummyPlonk(),
             ocr_engine=_DummyOCR(),
             vlm_client=_DummyVLM(),
             satellite_fn=fake_sat,
@@ -97,6 +103,7 @@ class TestM4Web(unittest.TestCase):
         self.assertEqual(hp["status"], "ok")
         self.assertEqual(hp["modes"], ["auto", "local", "vlm", "hybrid"])
         self.assertIn("geoclip_available", hp)
+        self.assertIn("plonk_available", hp)
         self.assertIn("ocr_available", hp)
         self.assertIn("has_samples", hp)
 
@@ -144,6 +151,18 @@ class TestM4Web(unittest.TestCase):
         self.assertEqual(r_img.status_code, 200)
         self.assertTrue(r_img.headers["content-type"].startswith("image/"))
 
+        # 盲测 use_exif=false 上传含 GPS 原图 -> 返回并落盘的 query_image_url 必须已剥离 EXIF
+        r_blind = self.client.post(
+            "/api/locate",
+            files={"file": ("bj_gps.jpg", img_bytes, "image/jpeg")},
+            data={"use_exif": "false", "mode": "local", "attach_satellite": "false"},
+        )
+        self.assertEqual(r_blind.status_code, 200)
+        self.assertTrue(r_blind.json()["exif_stripped"])
+        saved_blind = self.cache_dir / r_blind.json()["query_image_url"].replace("/api/cache/", "")
+        with Image.open(saved_blind) as im_b:
+            self.assertEqual(len(im_b.getexif()), 0)
+
     def test_locate_mode_vlm_unconfigured_and_invalid_mode(self):
         img_bytes = _make_jpeg_bytes()
         r_vlm = self.client.post(
@@ -189,6 +208,33 @@ class TestM4Web(unittest.TestCase):
 
         r_txt = self.client.get("/api/cache/secret.txt")
         self.assertEqual(r_txt.status_code, 403)
+
+    def test_crop_zoom_endpoint_and_traversal_block(self):
+        img_bytes = _make_jpeg_bytes()
+        r_loc = self.client.post(
+            "/api/locate",
+            files={"file": ("cropme.jpg", img_bytes, "image/jpeg")},
+            data={"mode": "local", "use_exif": "false", "attach_satellite": "false"},
+        )
+        self.assertEqual(r_loc.status_code, 200)
+        q_url = r_loc.json()["query_image_url"]
+        subpath = q_url.replace("/api/cache/", "")
+
+        r_zoom = self.client.post(
+            "/api/crop_zoom",
+            json={"cache_subpath": subpath, "box": [0.1, 0.1, 0.7, 0.8], "min_long_edge": 320},
+        )
+        self.assertEqual(r_zoom.status_code, 200)
+        data = r_zoom.json()
+        self.assertTrue(data["available"])
+        self.assertTrue(data["crop_url"].startswith("/api/cache/crops/"))
+        self.assertEqual(self.client.get(data["crop_url"]).status_code, 200)
+
+        r_trav = self.client.post(
+            "/api/crop_zoom",
+            json={"cache_subpath": "../../evaluate.py", "box": [0.1, 0.1, 0.5, 0.5]},
+        )
+        self.assertIn(r_trav.status_code, (400, 403))
 
 
 if __name__ == "__main__":

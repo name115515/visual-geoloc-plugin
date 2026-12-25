@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "视觉地理定位",
-    "description": "提供 8 个视觉地理定位工具，覆盖图片元数据、校准后的本地检索、OCR、地名查询、地图参考图与完整定位报告。插件内嵌 Python 内核，首次使用会在 ~/.dsh-geoloc 下自动创建独立虚拟环境（需要访问 PyPI），也可通过 pythonPath 指定已有环境。GeoCLIP、RapidOCR 与 VLM 为可选能力，取决于已安装的依赖和已配置的 API Key。仅用于已授权的图片。"
+    "description": "提供 10 个视觉地理定位工具，覆盖图片元数据、校准 GeoCLIP + 可选 PLONK-YFCC 球面流匹配跨范式共识与防飘飞保护、按需局部放大取证（crop-zoom）、OCR、地名查询、地图参考图与完整定位报告。插件内嵌 Python 内核，首次使用会在 ~/.dsh-geoloc 下自动创建独立虚拟环境，也可通过 pythonPath 指定已有环境。仅用于已授权的图片。"
   }
 }

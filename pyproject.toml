@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "visual-geoloc-tool"
-version = "0.4.0"
-description = "Standalone visual geo-localization plugin core, CLI, MCP server, and local Web map workbench (L0 EXIF -> L1 calibrated GeoCLIP -> L1.5 OCR -> L2 VLM/local -> L3 satellite verification). Benchmark scripts live in visual-geoloc-bench."
+version = "0.5.0"
+description = "Standalone visual geo-localization plugin core, CLI, MCP server, and local Web map workbench (L0 EXIF -> L1 calibrated GeoCLIP + optional PLONK-YFCC consensus -> L1.5 OCR -> L2 VLM/local -> L3 satellite verification + on-demand crop-zoom). Benchmark scripts live in visual-geoloc-bench."
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 license = { text = "MIT" }
@@ -36,11 +36,21 @@ web = [
     "uvicorn>=0.27",
     "python-multipart>=0.0.9",
 ]
+plonk = [
+    "scipy>=1.15",
+    "geoopt",
+    "geos",
+    "torchdiffeq",
+    "einops",
+    "accelerate",
+    # Install diff-plonk with --no-deps after the above to avoid downgrading numpy/scipy:
+    #   pip install --no-cache-dir --no-deps diff-plonk
+]
 dev = [
     "httpx>=0.27",
 ]
 all = [
-    "visual-geoloc-tool[local,web]",
+    "visual-geoloc-tool[local,web,plonk]",
 ]
 
 [project.scripts]

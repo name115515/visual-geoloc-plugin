@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Visual geolocation",
-    "description": "Adds eight tools for image metadata, calibrated local retrieval, OCR, place lookup, map imagery, and full location reports. The plugin embeds its Python core and creates a managed virtual environment under ~/.dsh-geoloc on first use (PyPI access required) unless pythonPath points to an existing environment. GeoCLIP, RapidOCR, and VLM features are optional and depend on installed packages and configured API keys. Analyze only authorized images."
+    "description": "Adds 10 tools for image metadata, calibrated GeoCLIP + optional PLONK-YFCC spherical flow-matching consensus, on-demand forensic crop-zoom, OCR, place lookup, map imagery, and full location reports. Embeds its Python core and creates a managed venv under ~/.dsh-geoloc on first use unless pythonPath is set. Analyze only authorized images."
   }
 }

@@ -37,12 +37,12 @@ try {
     assert.match(patchText, /name:\s*dsh-geoloc/);
     console.log('[OK] manifest, embedded Python core, and cordis.patch.yml validated');
 
-    // 2. Create a tiny valid PNG without EXIF/GPS; no repository fixtures needed.
+    // 2. Create a valid 64x64 PNG without EXIF/GPS (large enough for crop-zoom testing).
     const imagePath = path.join(tempRoot, 'no-exif.png');
     fs.writeFileSync(
         imagePath,
         Buffer.from(
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+            'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAgElEQVR4nNXOQREAIAzAsFI1SEQishCxB9coyNrnUiZxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEidxEufvwNQDG4AB6EF9yU4AAAAASUVORK5CYII=',
             'base64',
         ),
     );
@@ -53,10 +53,12 @@ try {
     assert.equal(typeof status.version, 'string');
     assert.deepEqual(status.modes, ['auto', 'local', 'vlm', 'hybrid']);
     assert.equal(typeof status.geoclip_available, 'boolean');
+    assert.equal(typeof status.plonk_available, 'boolean');
     assert.equal(typeof status.ocr_available, 'boolean');
     assert.equal(typeof status.vlm_configured, 'boolean');
     assert.ok(path.isAbsolute(status.cache_dir));
     assert.ok(path.isAbsolute(status.hf_home));
+    assert.ok(path.isAbsolute(status.torch_home));
     if (!process.env.GEOLOC_PYTHON && !process.env.GEOLOC_CACHE_DIR && !process.env.HF_HOME) {
         assert.equal(path.resolve(status.python), path.resolve(
             process.platform === 'win32'
@@ -65,11 +67,13 @@ try {
         ));
         assert.equal(path.resolve(status.cache_dir), path.join(dataDir, 'cache'));
         assert.equal(path.resolve(status.hf_home), path.join(dataDir, 'hf_cache'));
+        assert.equal(path.resolve(status.torch_home), path.join(dataDir, 'torch_cache'));
     }
     console.log('[OK] geoloc_runtime_status:', JSON.stringify({
         version: status.version,
         python: status.python,
         geoclip_available: status.geoclip_available,
+        plonk_available: status.plonk_available,
         ocr_available: status.ocr_available,
         modes: status.modes,
     }));
@@ -78,6 +82,20 @@ try {
     assert.equal(info.has_gps, false);
     assert.equal(typeof info.has_exif, 'boolean');
     console.log('[OK] geoloc_exif_inspect on generated no-EXIF PNG:', JSON.stringify(info));
+
+    const zoomed = await bridge.callTool('geoloc_crop_zoom', {
+        image_path: imagePath,
+        box: [0.1, 0.1, 0.8, 0.8],
+        min_long_edge: 128,
+    });
+    assert.equal(zoomed.available, true);
+    assert.equal(zoomed.exif_stripped, true);
+    assert.ok(fs.existsSync(zoomed.path));
+    await assert.rejects(
+        () => bridge.callTool('geoloc_crop_zoom', { image_path: imagePath, box: [0.8, 0.1, 0.2, 0.8] }),
+        /box/,
+    );
+    console.log('[OK] geoloc_crop_zoom valid & error paths verified');
 
     // 4. A tool-level error must surface cleanly and leave the server reusable.
     await assert.rejects(

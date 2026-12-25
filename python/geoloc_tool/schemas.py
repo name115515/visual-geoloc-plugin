@@ -38,7 +38,7 @@ class LocateResult:
 
     image_path: str
     exif_stripped: bool
-    mode: str                               # 运行模式：exif / local_l1 / local_fallback / vlm_only / hybrid_vlm
+    mode: str                               # 运行模式：exif / local_l1 / local_l1_plonk / local_fallback / vlm_only / hybrid_vlm
     route_stage: str                        # 路由阶段：L1_geoclip_fastpath / L1_geoclip_low_conf 等
     candidates: list[Candidate] = field(default_factory=list)
     top1_prob_raw: float = 0.0              # 未聚合、未校准的单点 Softmax 概率（留作对照）
@@ -47,6 +47,8 @@ class LocateResult:
     temperature: float = 1.4293             # 5 折交叉验证最优温度参数 T
     pred_density_1km: int = 0               # Top-1 周围 1 km 内的候选点数（衡量热度稀释）
     pred_density_25km: int = 0              # Top-1 周围 25 km 内的候选点数
+    plonk_prob_25km: float = 0.0            # PLONK-YFCC 校准后的 25 km 粒子簇置信度（0~1）
+    plonk_spread_km: Optional[float] = None # PLONK 64 颗球面粒子到主众数的中位离散度（km）
     estimated_radius_km: float = 500.0      # 经验不确定度半径（km）
     exif_info: dict = field(default_factory=dict)  # L0 尝试读取的 EXIF / GPS 元数据留痕
     ocr_items: list[OCRItem] = field(default_factory=list)

@@ -1,7 +1,7 @@
 {
   "name": "dsh-geoloc",
-  "version": "0.4.0",
-  "description": "Self-contained visual geo-localization plugin for DeepSeek Harness: 8 native tools backed by an embedded Python MCP core and managed Python environment.",
+  "version": "0.5.0",
+  "description": "Self-contained visual geo-localization plugin for DeepSeek Harness: 10 native tools (GeoCLIP + optional PLONK-YFCC consensus, on-demand crop-zoom, OCR, geocoding, satellite/streetview) backed by an embedded Python MCP core.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -23,6 +23,8 @@
   "files": [
     "lib",
     "python",
+    "!python/results",
+    "!python/results/**",
     "!python/**/__pycache__",
     "!python/**/*.pyc",
     "!python/**/*.pyo",

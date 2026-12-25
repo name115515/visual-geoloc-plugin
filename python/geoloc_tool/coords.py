@@ -30,6 +30,51 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return dist
 
 
+def spherical_weighted_centroid(lats, lons, weights=None) -> tuple[float, float]:
+    """在单位球面 S² 上计算加权质心，正确处理 ±180° 日界线跨越问题。
+
+    原理：把经纬度映射到三维单位向量 (x, y, z)，加权求和后再投影回经纬度。
+    若向量和接近零（例如两个对跖点权重相等），退回到权重最大的单点。
+    """
+    lat_arr = np.asarray(lats, dtype=np.float64)
+    lon_arr = np.asarray(lons, dtype=np.float64)
+    if lat_arr.size == 0 or lat_arr.shape != lon_arr.shape:
+        raise ValueError("spherical_weighted_centroid 要求 lats/lons 非空且形状一致")
+    if not (np.all(np.isfinite(lat_arr)) and np.all(np.isfinite(lon_arr))):
+        raise ValueError("spherical_weighted_centroid 坐标必须为有限数值")
+    lat_arr = np.clip(lat_arr, -90.0, 90.0)
+    if weights is None:
+        w = np.ones_like(lat_arr, dtype=np.float64)
+    else:
+        w_raw = np.asarray(weights, dtype=np.float64)
+        if w_raw.shape != lat_arr.shape:
+            try:
+                w_raw = np.broadcast_to(w_raw, lat_arr.shape)
+            except ValueError as e:
+                raise ValueError(f"weights 形状 {w_raw.shape} 与坐标形状 {lat_arr.shape} 不兼容") from e
+        w = np.maximum(0.0, np.nan_to_num(w_raw, nan=0.0, posinf=0.0, neginf=0.0))
+        if float(w.sum()) <= 0.0:
+            w = np.ones_like(lat_arr, dtype=np.float64)
+
+    lat_r = np.radians(lat_arr)
+    lon_r = np.radians(lon_arr)
+    x = np.cos(lat_r) * np.cos(lon_r)
+    y = np.cos(lat_r) * np.sin(lon_r)
+    z = np.sin(lat_r)
+
+    mx = float(np.sum(w * x))
+    my = float(np.sum(w * y))
+    mz = float(np.sum(w * z))
+    norm = math.sqrt(mx * mx + my * my + mz * mz)
+    if norm < 1e-9:
+        best_i = int(np.argmax(w))
+        return float(lat_arr[best_i]), float(lon_arr[best_i])
+
+    c_lat = math.degrees(math.asin(max(-1.0, min(1.0, mz / norm))))
+    c_lon = math.degrees(math.atan2(my, mx))
+    return float(c_lat), float(c_lon)
+
+
 def out_of_china(lat: float, lon: float) -> bool:
     """粗略判断坐标是否在中国大陆矩形范围之外（境外无需 GCJ-02 偏移）。"""
     return not (72.004 <= lon <= 137.8347 and 0.8293 <= lat <= 55.8271)
